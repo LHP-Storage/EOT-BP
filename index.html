@@ -1,0 +1,1092 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <!-- EOT favicon -->
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2064%2064%22%3E%0A%20%20%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22%236d28d9%22/%3E%0A%20%20%3Ctext%20x%3D%2232%22%20y%3D%2240%22%20font-family%3D%22Inter%2CSegoe%20UI%2CRoboto%2CHelvetica%2CArial%2Csans-serif%22%20font-size%3D%2228%22%20font-weight%3D%22800%22%20text-anchor%3D%22middle%22%20fill%3D%22white%22%3EEOT%3C/text%3E%0A%3C/svg%3E" />
+    <link rel="shortcut icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2064%2064%22%3E%0A%20%20%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22%236d28d9%22/%3E%0A%20%20%3Ctext%20x%3D%2232%22%20y%3D%2240%22%20font-family%3D%22Inter%2CSegoe%20UI%2CRoboto%2CHelvetica%2CArial%2Csans-serif%22%20font-size%3D%2228%22%20font-weight%3D%22800%22%20text-anchor%3D%22middle%22%20fill%3D%22white%22%3EEOT%3C/text%3E%0A%3C/svg%3E" />
+    <meta name="theme-color" content="#0b1220" />
+    
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Econfig Overview Tool</title>
+    <!-- Force dark mode before paint -->
+    <script>document.documentElement.classList.add('dark');</script>
+    <!-- Tailwind config: class-based dark mode -->
+    <script>tailwind={};tailwind.config={darkMode:'class'};</script>
+    <!-- Tailwind CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React 18 (UMD) -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <!-- Babel standalone for inline JSX/TS -->
+    <script src="https://unpkg.com/@babel/standalone@7.26.0/babel.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.2/dist/jspdf.plugin.autotable.min.js"></script>
+
+    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+
+    <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+
+  <!-- v5.18.13 — Inline user-editable product code exclusions -->
+  <script>
+    // Edit this list to exclude product codes across ALL outputs (tables + exports).
+    // Example: window.PRODUCT_CODE_EXCLUSIONS = ["AK05","XYZ123","AB-999"];
+    window.PRODUCT_CODE_EXCLUSIONS = ["AK00","AK01","AK02","AK03","AK04","AK05","AK06","AK07","AK08"];
+  </script>
+<script>
+  // v5.20.11 — RPQ product codes (edit this list; duplicates ignored)
+  window.RPQ_CODES = Array.from(new Set([
+    "8S1739","8S1739","8S1739","8S1824","8S1794","8S1794","8S1876","8S1884","8S2012"
+  ].map(String)));
+</script>
+
+</head>
+  <body class="antialiased bg-gradient-to-br from-slate-900 to-slate-950 text-slate-100">
+    <div id="root"></div>
+
+    <script type="text/babel" data-presets="typescript,react">
+const { useCallback, useMemo, useState } = React;
+
+const CATEGORY_ORDER = ["Servers / Rackable","Storage","Networking / Cables","Software","Power Supply","Shipping / Support","Rack Components","Memory","Processing Unit","Indicators","RPQs","Other"];
+// === v5.20.11 RPQ helpers ===
+function normalizeCode(s){
+  return String(s||"").toUpperCase().replace(/[^A-Z0-9]/g,'');
+}
+function isRPQProduct(code){
+  const set = (window.RPQ_CODES||[]).reduce((m,c)=>{m.add(normalizeCode(c));return m;}, new Set());
+  return set.has(normalizeCode(code));
+}
+function computeRPQFromGrouped(grouped){
+  const out = [];
+  if (!grouped) return out;
+  for (const cat of CATEGORY_ORDER){
+    if (cat === "RPQs") continue;
+    const items = grouped[cat]||[];
+    for (const r of items){
+      if (isRPQProduct(r.product)){
+        out.push({ product: r.product, qty: (r.qty ?? r.quantity ?? 0), desc: r.desc });
+      }
+    }
+  }
+  return out;
+}
+
+const SHORT_CATEGORIES = ["Storage","Servers / Rackable","Networking / Cables","RPQs"];
+const EXCLUDED_TERMS = ["sub system","ww notice","node specify","solution specify","attached to"];
+
+// --- CSV parsing ---
+function parseCSV(text){const rows=[];let cur=[],field="",i=0,inQuotes=false;const pushField=()=>{cur.push(field);field=""},pushRow=()=>{rows.push(cur);cur=[]};while(i<text.length){const c=text[i];if(inQuotes){if(c=='"'){if(text[i+1]=='"'){field+='"';i+=2;continue}inQuotes=false;i++;continue}field+=c;i++;continue}if(c=='"'){inQuotes=true;i++;continue}if(c===","){pushField();i++;continue}if(c=="\n"){pushField();pushRow();i++;continue}if(c=="\r"){if(text[i+1]=="\n")i++;i++;pushField();pushRow();continue}field+=c;i++;}pushField();if(cur.length>1||cur[0]!="")pushRow();return rows;}
+function baseName(name){const d=name.lastIndexOf(".");return d===-1?name:name.slice(0,d)}
+function downloadCSV(filename,csv){const blob=new Blob([csv],{type:"text/csv;charset=utf-8;"});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),0)}
+
+// --- XLSX (SheetJS) export helper ---
+function buildAndDownloadXLSX(data, sheetName, filename, autoDescColIndex){
+  try{
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet(data);
+    const pad = 2;
+    const colCount = Math.max(...data.map(r => r.length));
+    const cols = [];
+    for (let c=0; c<colCount; c++){
+      let maxLen = 0;
+      for (let r=0; r<data.length; r++){
+        const str = String(data[r][c] ?? '');
+        if (str.length > maxLen) maxLen = str.length;
+      }
+      if (autoDescColIndex !== undefined && c === autoDescColIndex) cols[c] = { wch: Math.min(Math.max(20, maxLen + pad), 120) };
+      else cols[c] = { wch: Math.min(Math.max(10, maxLen + pad), 40) };
+    }
+    ws['!cols'] = cols;
+    XLSX.utils.book_append_sheet(wb, ws, sheetName);
+    const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+    const blob = new Blob([out], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url), 0);
+  }catch(e){ alert('XLSX failed: ' + (e && e.message ? e.message : String(e))); }
+}
+
+// --- Batch export helpers ---
+function downloadBlob(filename, blob){
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url), 0);
+}
+function buildCSV_All(grouped, catToggles){
+  const rows = ["Category,Product,Quantity,Description"];
+  for (const cat of CATEGORY_ORDER){
+    if (catToggles && catToggles[cat] === false) continue;
+    const items = grouped[cat];
+    if (!items) continue;
+    for (const r of items){
+      const arr = [cat, r.product, String(r.qty), r.desc].map(s => `"${String(s).replace(/"/g,'""')}"`);
+      rows.push(arr.join(","));
+    }
+  }
+  return rows.join("\n");
+}
+async function buildPDF_All(base, grouped, catToggles){
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+  const head = [["Category","Product","Quantity","Description"]];
+  const body = [];
+  for (const cat of CATEGORY_ORDER){
+    if (catToggles && catToggles[cat] === false) continue;
+    const items = grouped[cat];
+    if (!items) continue;
+    for (const r of items){
+      body.push([cat, r.product, String(r.qty), r.desc]);
+    }
+  }
+  doc.setFontSize(12);
+  doc.text(`EOT All Summary for ${base}`, 40, 32);
+  doc.autoTable({
+    head,
+    body,
+    startY: 48,
+    styles: { fontSize: 8, cellPadding: 3, halign: 'left', valign: 'top' },
+    headStyles: { fillColor: [56, 189, 248] },
+    columnStyles: { 2: { halign: 'right' } }
+  });
+  return doc.output('blob');
+}
+async function processZipAll(file, catToggles){
+  if (!window.JSZip) { alert("JSZip failed to load."); return; }
+  const zip = await window.JSZip.loadAsync(file);
+  const out = new window.JSZip();
+  const entries = Object.keys(zip.files);
+  let processed = 0;
+  for (const path of entries){
+    const entry = zip.files[path];
+    if (entry.dir) continue;
+    if (!/\.csv$/i.test(path)) continue;
+    const text = await entry.async('string');
+    const grouped0 = processCSV(text);
+    const grouped = Object.assign({}, grouped0, { RPQs: computeRPQFromGrouped(grouped0) });
+    const base = baseName(path.split('/').pop());
+    const csv = buildCSV_All(grouped, catToggles || {});
+    out.file(`${base}_All Summary.csv`, csv);
+    const pdfBlob = await buildPDF_All(base, grouped, catToggles || {});
+    out.file(`${base}_All Summary.pdf`, pdfBlob);
+    processed++;
+  }
+  if (processed === 0){ alert("No CSV files found in the ZIP."); return; }
+  const blob = await out.generateAsync({ type: 'blob' });
+  downloadBlob(`EOT_Batch_All_Summaries.zip`, blob);
+}
+
+// --- Categorize / group ---
+
+// --- Category rules (first match wins) ---
+const CATEGORY_RULES = [
+  // Networking / Cables
+  { cat: "Networking / Cables",
+    includes: ["storage network","qsfp","sfp","vpi","hba","aoc","ethernet","25gbe","network cable","lp 4-port","sas4","break-out","fiber cable","gen2mmfquaddrivepatchcables","fcp/ficon","expansion pcie4 cableset","adapter card pair","sas cable","4 port adapter cards","2 port adapter cards","mini-sas hd","fibre channel adapter cards","dual-port 100gbe nic adapter","gbe roce","ficon express","osa-express7s","zhyperlink","coupling express2","coupling express3","pcie interconnect","network express","pcie+ i/o drawer","gb fc card","empty io slot","ica sr2.0","crypto express8s"],
+    regex: [/\bswitch\b/i] },
+
+  // Shipping / Support
+  { cat: "Shipping / Support",
+    includes: ["ec basic","ec advanced","ec premium","s&h","care","shipping","support per server","expert care","warranty","machine setup","support line","sp hdr/mr","sp wsu","sp wamo","unified ship","ibm expert labs","remote code load","height reduce ship","lift tool","ladder"] },
+
+  // Power
+  { cat: "Power Supply",
+    includes: ["phase", "power cord", "pdu access", "pdu", "power supply", "psu", "redundant power", "ac power supply", "dc power supply"] },
+
+  // Software
+  { cat: "Software",
+    includes: ["increments","swma","embedded","openshift","sw","registration","edition","data management","data access","subscription","encryption enablement","appliance software","per vpc","capacity on demand","ibm spectrum control","ransomware threat detection","fusion hci software","fusion hci software per virtual processor","lib managed encryption","media supply","single license months","lic. term months","cod  buying","cod authorization","flexible cap","flexible capacity","flex cap","flex capacity","prepay billing","high availability cluster software","storage virtualize enhanced ha cluster per node"] },
+
+  // Power Supply
+  { cat: "Power Supply",
+    includes: ["pdu","power cord","phase","power supply","32a"] },
+
+  // Servers / Rackable
+  { cat: "Servers / Rackable",
+    includes: ["hmc","hardware management console","server","4u","enclosure","service node","xe","l40","h200","h100","cephstore","tape base module","diamondback tape library","base frame","storage flashsystem","ds8a50","ds8000 expansion unit","hw mgmt appliance","ibm z16","ibm z17","ibm linuxone rockhopper","storage scale system","system storage svc storage","ready node","readynode"] },
+
+  // Storage
+  { cat: "Storage",
+    includes: ["usb","tb 10k","inch","local storage drive","nvme","fcm","flashcore","m.2","cache","media retention","sata","diagnostic cartridge","ultrium","tape cartridge","lto10 fh","lto10 hh","lto9 fh","lto9 hh","lto8 fh","lto8 hh","hh sas","lto 8 hh","lto 10 hh","fc tape drive","sas tape drive","drive wrap tool","internal storage"] },
+
+  // Rack Components
+  { cat: "Rack Components",
+    includes: ["rack","rail kit","front & rear keyed door lock kit","exit cabling","tke"] },
+
+  // Memory
+  { cat: "Memory",
+    includes: ["memory","ddr5","mem dimm"] },
+
+  // Processing Unit
+  { cat: "Processing Unit",
+    includes: ["processor","ibm spyre","single cbu","additional cbu","total cbu years","cbu record","unassigned ifl","unassigned icf","unassigned ziip","cp7","ifl","icf","ziip"] },
+
+  // Indicators
+  { cat: "Indicators",
+    includes: ["indicator","hci system specify"] }];
+
+// --- Categorize / group (data-driven) ---
+function categorize(description) {
+  const desc = (description || "").toLowerCase();
+  for (const rule of CATEGORY_RULES) {
+    if (rule.includes && rule.includes.some(t => desc.includes(t))) return rule.cat;
+    if (rule.regex && rule.regex.some(re => re.test(desc))) return rule.cat;
+  }
+  return "Other";
+}
+
+// (Optional) helpers so you can add at runtime from the console or a future UI
+window.addCategoryKeyword = function(cat, keyword) {
+  const rule = CATEGORY_RULES.find(r => r.cat === cat);
+  if (!rule) throw new Error(`Category not found: ${cat}`);
+  rule.includes = rule.includes || [];
+  const val = String(keyword || "").toLowerCase();
+  if (val && !rule.includes.includes(val)) rule.includes.push(val);
+};
+
+window.addCategoryRegex = function(cat, pattern) {
+  const rule = CATEGORY_RULES.find(r => r.cat === cat);
+  if (!rule) throw new Error(`Category not found: ${cat}`);
+  rule.regex = rule.regex || [];
+  rule.regex.push(pattern);
+};
+
+
+function isSSSHeader(d){
+  // v5.18.13: disabled - keep SSS-style lines visible
+  return false;
+}
+
+function shouldExclude(description, product){
+  const d = String(description||"").toLowerCase();
+  const code = String(product||"").trim();
+  // Inline, user-editable list: edit in the head script 'PRODUCT_CODE_EXCLUSIONS' (see below)
+  const codes = Array.isArray(window.PRODUCT_CODE_EXCLUSIONS) ? window.PRODUCT_CODE_EXCLUSIONS : [];
+  const norm = (v) => String(v||"").trim();
+  const esc = (v) => norm(v).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const hasCode = (c, text) => {
+    if (!c) return false;
+    const rx = new RegExp('(?:^|[^A-Z0-9])' + esc(c) + '(?:[^A-Z0-9]|$)', 'i');
+    return rx.test(String(text||''));
+  };
+  // 1) Direct product code
+  if (code && codes.some(c => hasCode(c, code))) return true;
+  // 2) Fallback: code appearing in description
+  if (!code && codes.some(c => hasCode(c, description))) return true;
+  // Existing term heuristics
+  return EXCLUDED_TERMS.some(t => d.includes(t)) || isSSSHeader(description);
+}
+
+function findHeaderRow(rows){return rows.findIndex(row=>row.join(",").toLowerCase().includes("product")&&(row.join(",").toLowerCase().includes("qty")||row.join(",").toLowerCase().includes("quantity")))}
+function processCSV_orig(text){const rows=parseCSV(text);const hi=findHeaderRow(rows);if(hi===-1)throw new Error("Could not locate header row with 'Product' and 'Qty' columns.");const header=rows[hi];const data=rows.slice(hi+1);const g={};const iP=header.findIndex(h=>/^(product|part)/i.test(h));const iD=header.findIndex(h=>/^(description)/i.test(h));const iQ=header.findIndex(h=>/^(qty|quantity)/i.test(h));if(iP===-1||iD===-1||iQ===-1)throw new Error("Header must include Product, Description and Qty columns.");for(const row of data){const product=(row[iP]||"").trim();const desc=(row[iD]||"").trim();const qtyRaw=(row[iQ]||"").trim();if(!product||!desc||shouldExclude(desc, product))continue;const qty=parseInt(String(parseFloat(qtyRaw))||"0",10);if(!Number.isFinite(qty)||qty<=0)continue;const cat=categorize(desc);if(!g[cat])g[cat]=[];const idx=g[cat].findIndex(x=>x.product===product&&x.desc===desc);if(idx===-1)g[cat].push({product,qty,desc});else g[cat][idx].qty+=qty}return g}
+
+// --- Duration consistency ---
+function extractYears(desc){const out=[];const re=/\b([1-9])\s*[- ]?\s*y(?:ear|rs?)\b/gi;let m;while((m=re.exec(desc||""))){out.push(Number(m[1]))}return out}
+function normalizeDescRemoveYears(desc){return(desc||"").replace(/\b([1-9])\s*[- ]?\s*y(?:ear|rs?)\b/gi,"").replace(/\s+/g," ").trim().toLowerCase()}
+function buildDurationMismatch(g,cats){const buckets=new Map,include=cats?new Set(cats):undefined;for(const[cat,items]of Object.entries(g)){if(include&&!include.has(cat))continue;for(const it of items){const years=extractYears(it.desc);if(!years.length)continue;const base=normalizeDescRemoveYears(it.desc);const b=buckets.get(base)||{years:new Set,examples:new Set};years.forEach(y=>b.years.add(y));if(b.examples.size<5)b.examples.add(`${it.product}: ${it.desc}`);buckets.set(base,b);}}return Array.from(buckets.entries()).filter(([,v])=>v.years.size>1).map(([base,v])=>({base,years:[...v.years].sort((a,b)=>a-b),examples:[...v.examples].sort()})).sort((a,b)=>a.base.localeCompare(b.base))}
+
+// --- Compare ---
+function compareGrouped(g1,g2){const diffs={};const cats=new Set([...Object.keys(g1),...Object.keys(g2)]);for(const c of cats){const m1=new Map,m2=new Map;(g1[c]||[]).forEach(x=>m1.set(`${x.product}\u0000${x.desc}`,x.qty));(g2[c]||[]).forEach(x=>m2.set(`${x.product}\u0000${x.desc}`,x.qty));const keys=new Set([...m1.keys(),...m2.keys()]);for(const k of keys){const q1=m1.get(k)||0,q2=m2.get(k)||0;if(q1!==q2){const[p,d]=k.split("\u0000");if(!diffs[c])diffs[c]=[];diffs[c].push({product:p,desc:d,q1,q2,delta:q2-q1});}}}return diffs}
+
+// --- UI bits ---
+function Section({title,children}){return(<div className="mb-8"><div className="text-lg font-semibold tracking-wide text-slate-100 mb-2">{title}</div><div className="overflow-x-auto rounded-2xl shadow-sm ring-1 ring-slate-700">{children}</div></div>)}
+function DataTable({items}){if(!items||!items.length)return(<div className="p-4 text-sm text-slate-400">No items in this section.</div>);const sorted=[...items].sort((a,b)=>a.product.localeCompare(b.product));return(<table className="w-full text-sm"><thead className="bg-slate-800 text-slate-300"><tr><th className="text-left px-4 py-2 w-[12ch]">Product</th><th className="text-right px-4 py-2 w-20">QTY</th><th className="text-left px-4 py-2">Description</th></tr></thead><tbody>{sorted.map((r,i)=>(<tr key={i} className={i%2?"bg-slate-900":"bg-slate-900/60"}><td className="px-4 py-2 font-mono text-xs w-[12ch] max-w-[12ch] overflow-hidden text-ellipsis whitespace-nowrap" title={r.product}>{r.product}</td><td className="px-4 py-2 text-right tabular-nums" title={(typeof r!=="undefined"?(r.mult>1?r.mult:0):(row&&row.mult>1?row.mult:0)) ? `${(typeof r!=="undefined"?r.mult:row.mult)}× multiplication applied` : undefined}><span title={r.mult>1?`${r.mult}× multiplication applied`:undefined}>{r.qty}</span></td><td className="px-4 py-2">{r.desc}</td></tr>))}</tbody></table>)}
+function DiffTable({rows}){if(!rows||!rows.length)return(<div className="p-4 text-sm text-slate-400">No differences detected. Files are identical.</div>);const sorted=[...rows].sort((a,b)=>a.product.localeCompare(b.product));return(<table className="w-full text-sm"><thead className="bg-slate-800 text-slate-300"><tr><th className="text-left px-4 py-2 w-[12ch]">Product</th><th className="text-left px-4 py-2">Description</th><th className="text-right px-4 py-2 w-28">Qty in File 1</th><th className="text-right px-4 py-2 w-28">Qty in File 2</th><th className="text-right px-4 py-2 w-24">Difference</th></tr></thead><tbody>{sorted.map((r,i)=>(<tr key={i} className={i%2?"bg-slate-900":"bg-slate-900/60"}><td className="px-4 py-2 font-mono text-xs w-[12ch] max-w-[12ch] overflow-hidden text-ellipsis whitespace-nowrap" title={r.product}>{r.product}</td><td className="px-4 py-2">{r.desc}</td><td className="px-4 py-2 text-right tabular-nums">{r.q1}</td><td className="px-4 py-2 text-right tabular-nums">{r.q2}</td><td className={"px-4 py-2 text-right tabular-nums "+(r.delta>0?'text-emerald-400':r.delta<0?'text-rose-400':'')}>{r.delta}</td></tr>))}</tbody></table>)}
+
+// --- App ---
+function EconfigWebTool(){
+  
+  const [showHowTo, setShowHowTo] = useState(false);
+const [mode,setMode]=useState("all");
+  const [files,setFiles]=useState([]);
+  const [grouped,setGrouped]=useState(null);
+  const [diffs,setDiffs]=useState(null);
+  const [error,setError]=useState(null);
+
+  
+  // Reprocess current file when mode changes (so you can switch between All/Short/MES without re-uploading)
+  React.useEffect(() => {
+    if (!files || files.length === 0 || mode === "compare") return;
+    (async () => {
+      try {
+        const f = files[0];
+        const read = (typeof readFileSmart === 'function') ? readFileSmart : (file) => file.text();
+        const text = await read(f);
+        const g = (mode === "mes") ? processMESCSV(text) : processCSV(text);
+        setGrouped(g);
+        setDiffs(null);
+      } catch (e) {
+        setError(e && e.message ? e.message : String(e));
+      }
+    })();
+  }, [mode]);
+const onFiles=useCallback(async (fList)=>{
+    const arr=Array.from(fList); setError(null); setGrouped(null); setDiffs(null);
+    try{
+      if(mode==="compare"){
+        if(arr.length!==2){ setError("Please drop exactly two CSV files for compare mode."); return; }
+        const [t1,t2]=await Promise.all([readFileSmart(arr[0]), readFileSmart(arr[1])]);
+        const g1=processCSV(t1), g2=processCSV(t2);
+        setGrouped(g1); setDiffs((()=>{ const d=compareGrouped(g1,g2); d["RPQs"]=[]; for(const cat of CATEGORY_ORDER){ if(cat==="RPQs") continue; const items=(d[cat]||[]).filter(r=>isRPQProduct(r.product)); d["RPQs"].push(...items);} return d; })()); setFiles(arr); return;
+      }
+      const f=arr[0]; if(!f){ setError("Please provide a CSV file."); return; } const text=await readFileSmart(f); const g=(mode==="mes"?processMESCSV(text):processCSV(text)); g["RPQs"]=computeRPQFromGrouped(g); setGrouped(g); setFiles([f]);}catch(e){ setError(e && e.message ? e.message : String(e)); }
+  }, [mode]);
+
+  const filteredGrouped = useMemo(() => {
+  if (!grouped) return null;
+  if (mode === "short") {
+    const out = {};
+    for (const cat of SHORT_CATEGORIES) {
+      out[cat] = grouped[cat] || [];
+    }
+    return out;
+  }
+  const out = {};
+  for (const cat of CATEGORY_ORDER) {
+    out[cat] = grouped[cat] || [];
+  }
+  return out;
+}, [grouped, mode]);
+
+  const handleDownload=useCallback(()=>{
+    if(mode==="compare"){
+      if(!diffs || !files[0] || !files[1]) return;
+      const base1=baseName(files[0].name), base2=baseName(files[1].name);
+      const rows=["Category,Product,Description,Qty in File1,Qty in File2,Difference"];
+      for(const cat of CATEGORY_ORDER){ if (catToggles[cat] === false) continue; const items=diffs[cat]||[];
+        for(const r of items){
+          rows.push([cat,r.product,r.desc,String(r.q1),String(r.q2),String(r.delta)].map(s=>`"${String(s).replace(/"/g,'""')}"`).join(","));
+        }
+      }
+      const csv=rows.join("\n"); downloadCSV(`${base1}_vs_${base2}_Comparison.csv`, csv); return;
+    }
+    if(!filteredGrouped || !files[0]) return;
+    const base=baseName(files[0].name); const modeLabel=mode==="all"?"All Summary":"Short Summary";
+    const rows=["Category,Product,Quantity,Description"];
+    for(const cat of CATEGORY_ORDER){ if (catToggles[cat] === false) continue; const items=filteredGrouped[cat]; if(!items) continue;
+      for(const r of items){
+        rows.push([cat,r.product,String(r.qty),r.desc].map(s=>`"${String(s).replace(/"/g,'""')}"`).join(","));
+      }
+    }
+    const csv=rows.join("\n"); downloadCSV(`${base}_${modeLabel}.csv`, csv);
+  }, [mode,diffs,filteredGrouped,files]);
+
+  const onDrop=useCallback((e)=>{ e.preventDefault(); e.stopPropagation(); if(e.dataTransfer?.files?.length) onFiles(e.dataTransfer.files); }, [onFiles]);
+  const onInput=useCallback((e)=>{ if(e.target.files?.length) onFiles(e.target.files); }, [onFiles]);
+
+  const needsTwo = mode === "compare";
+
+  // Category visibility toggles for "All" mode
+  const [catToggles, setCatToggles] = React.useState({});
+
+  const handleDownloadExcel = useCallback(() => {
+    const stamp = new Date().toISOString().slice(0,10);
+    if (mode === "compare") {
+      if (!diffs || !files[0] || !files[1]) return;
+      const base1 = baseName(files[0].name), base2 = baseName(files[1].name);
+      const data = [["Category","Product","Description","Qty in File1","Qty in File2","Difference"]];
+      for (const cat of CATEGORY_ORDER) {
+        if (catToggles[cat] === false) continue;
+        const items = (diffs[cat] || []);
+        for (const r of items) {
+          data.push([cat, r.product, r.desc, String(r.q1), String(r.q2), String(r.delta)]);
+        }
+      }
+      buildAndDownloadXLSX(data, "EOT", `${base1}_vs_${base2}_Comparison.xlsx`, 2);
+      return;
+    }
+    if (!grouped || !files[0]) return;
+    const base = baseName(files[0].name);
+    const modeLabel = (mode === "all" ? "All Summary" : "Short Summary");
+    const data = [["Category","Product","Quantity","Description"]];
+    for (const cat of CATEGORY_ORDER) {
+      if (catToggles[cat] === false) continue;
+      const items = grouped[cat];
+      if (!items) continue;
+      for (const r of items) {
+        data.push([cat, r.product, String(r.qty), r.desc]);
+      }
+    }
+    buildAndDownloadXLSX(data, "EOT", `${base}_${modeLabel}.xlsx`, 3);
+  }, [mode, diffs, grouped, files, catToggles]);
+
+  const handleProcessZipAll = useCallback(()=>{
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.zip';
+    input.onchange = async (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      const toggles = catToggles && Object.keys(catToggles).length ? catToggles : null;
+      await processZipAll(f, toggles);
+    };
+    input.click();
+  }, [catToggles]);
+  React.useEffect(()=>{ if (!filteredGrouped) return; const next = {}; for (const cat of CATEGORY_ORDER) { next[cat] = (catToggles[cat] !== false); } setCatToggles(next); }, [filteredGrouped]);
+
+  return (<div className="min-h-screen bg-gradient-to-br from-slate-900 to-slate-950 text-slate-100">
+    {/* Banner */}
+    <div className="mx-auto max-w-[1920px] px-6 pt-8">
+      <div className="rounded-2xl border border-amber-300/60 bg-amber-900/20 text-amber-100 shadow-sm p-6">
+        <div className="text-2xl font-semibold">Econfig Overview Tool</div>
+        <div className="opacity-80">Version v5.20.11 (web)</div>
+        <div className="opacity-80">Owned by: IBM / Luke Price — Contact: Luke.Price@ibm.com</div>
+        <div className="text-sm opacity-70">Internal Use Only - Support provided on a best efforts approach<br/>This is a passion project created to summarize complex or simple e-config CSV files across multiple brands. Storage has been well tested, other brands, please contact me for adjustments.</div>
+      </div>
+      {/* How to use EOT (collapsible) */}
+      <div className="mt-4">
+        <button
+          type="button"
+          onClick={() => setShowHowTo(v => !v)}
+          className="group w-full flex items-center justify-between rounded-xl border border-slate-600/50 bg-slate-800/40 px-4 py-3 hover:bg-slate-800/60 transition"
+          aria-expanded={showHowTo ? "true" : "false"}
+          aria-controls="howto-panel"
+        >
+          <span className="flex items-center gap-2 text-slate-100 font-medium">
+            <svg xmlns="http://www.w3.org/2000/svg" className={"h-4 w-4 transition-transform " + (showHowTo ? "rotate-90" : "")} viewBox="0 0 20 20" fill="currentColor"><path d="M6 6l6 4-6 4V6z"/></svg>
+            How to use EOT
+          </span>
+          <span className="text-slate-400 text-sm">(click to {showHowTo ? "hide" : "show"})</span>
+        </button>
+        {showHowTo && (
+          <div id="howto-panel" className="rounded-xl border border-slate-600/40 bg-slate-900/60 px-5 py-4 mt-2 text-sm leading-6 text-slate-200">
+            <p className="mb-2 opacity-90">Quick start & tips:</p>
+            <ul className="list-disc pl-5 space-y-1">
+              <li><strong>Modes:</strong> <em>All</em> = full summary; <em>Short</em> = key categories; <em>Compare</em> = diff two CSVs; <em>MES</em> = MES-specific logic.</li>
+              <li><strong>Load files:</strong> drag & drop CSV(s) into the canvas. Compare mode requires exactly two files.</li>
+              <li><strong>Category toggles:</strong> use the switches to include/exclude categories before exporting.</li>
+              <li><strong>Exports:</strong> CSV for raw data; PDF for shareable tables; Excel (.xlsx) for formatted sheets; batch ZIP to process many CSVs at once (creates CSV+PDF per file).</li>
+              <li><strong>PDF quality:</strong> uses vector export—tables stay sharp when zooming.</li>
+              <li><strong>Filenames:</strong> exports include the base filename and mode for easy tracking.</li>
+              <li><strong>Issues?</strong> If a table looks empty, check filters/toggles or verify your header row contains <code>Product</code> and <code>Qty</code>/<code>Quantity</code>.</li>
+            </ul>
+          </div>
+        )}
+      </div>
+
+    </div>
+
+    {/* Controls */}
+    <div className="mx-auto max-w-[1920px] px-6 mt-6">
+      <div className="flex flex-col xl:flex-row xl:items-end gap-4">
+        <div>
+          <div className="text-sm font-medium mb-1">Mode</div>
+          <div className="inline-flex items-stretch rounded-xl shadow-sm ring-1 ring-slate-700 bg-slate-800 overflow-hidden">
+            <button onClick={()=>setMode("all")} className={`px-4 py-2 text-sm ${mode==='all'?'bg-slate-100 text-slate-900':'bg-slate-800 text-slate-200'}`}>All</button>
+            <button onClick={()=>setMode("short")} className={`px-4 py-2 text-sm border-l border-slate-700 ${mode==='short'?'bg-slate-100 text-slate-900':'bg-slate-800 text-slate-200'}`}>Short</button>
+            <button onClick={()=>setMode("compare")} className={`px-4 py-2 text-sm border-l border-slate-700 ${mode==='compare'?'bg-slate-100 text-slate-900':'bg-slate-800 text-slate-200'}`}>Compare</button>
+            <button onClick={()=>setMode("mes")} className={`px-3 py-1.5 ${mode==="mes" ? "bg-amber-300 text-slate-900" : "bg-slate-800 text-slate-200"}`}>MES</button>
+          </div>
+        </div>
+
+        <div className="flex-1">
+          <div className="text-sm font-medium mb-1">{needsTwo ? "Drop two CSV files (left is File 1, right is File 2)" : "Drop one CSV file"}</div>
+          <div onDrop={onDrop} onDragOver={(e)=>{e.preventDefault(); e.stopPropagation();}} className="rounded-2xl border-2 border-dashed border-slate-700 p-6 bg-slate-800/60">
+            <div className="text-sm opacity-80 mb-2">Drag & drop here, or choose file(s):</div>
+            <input type="file" accept=".csv" multiple={needsTwo} onChange={onInput} className="block" />
+            <div className="mt-2 text-xs opacity-70">{needsTwo ? "Expecting exactly 2 files." : "Expecting 1 file."}</div>
+            {files.length>0 && (<div className="mt-3 text-xs"><div className="font-semibold mb-1">Selected:</div><ul className="list-disc ml-4">{files.map((f,i)=>(<li key={i}>{f.name}</li>))}</ul></div>)}
+          </div>
+        </div>
+
+        
+<div className="inline-flex items-stretch rounded-xl shadow-sm ring-1 ring-slate-700 bg-slate-800 overflow-hidden">
+<div className="flex items-center gap-3">
+  <button type="button" onClick={handleDownload} className="inline-flex items-center justify-center h-10 min-h-[2.5rem] py-0 px-4 text-sm font-medium leading-none whitespace-nowrap text-sm bg-emerald-600 hover:bg-emerald-500 text-white">
+    Export CSV
+  </button>
+  <button type="button" onClick={handleDownloadExcel} className="inline-flex items-center justify-center h-10 min-h-[2.5rem] py-0 px-4 text-sm font-medium leading-none whitespace-nowrap text-sm bg-violet-600 hover:bg-violet-500 text-white">
+    Export Excel (.xlsx)
+  </button>
+
+  <button type="button" onClick={() => exportTablesToPDFVector(mode)} className="inline-flex items-center justify-center h-10 min-h-[2.5rem] py-0 px-4 text-sm font-medium leading-none whitespace-nowrap rounded-none bg-sky-600 hover:bg-sky-500 text-white">
+    Export PDF
+  </button>
+  <button type="button" onClick={handleProcessZipAll} className="inline-flex items-center justify-center h-10 min-h-[2.5rem] py-0 px-4 text-sm font-medium leading-none whitespace-nowrap text-sm bg-amber-600 hover:bg-amber-500 text-white">
+    Process ZIP (All → CSV+PDF)
+  </button>
+
+
+</div></div>
+</div>
+
+      {error && (<div className="mt-4 rounded-xl bg-rose-900/30 text-rose-100 p-3 text-sm">{error}</div>)}
+    </div>
+
+    {/* Results */}
+    <div className="mx-auto max-w-[1920px] px-6 mt-8 pb-16">
+      {mode!=='compare' && filteredGrouped && (<>
+        {mode==='all' && (
+          <div className="mb-4 rounded-xl border border-slate-700 bg-slate-900/50 p-4">
+            <div className="text-sm font-semibold mb-2">Show/Hide Sections</div>
+            <div className="flex flex-wrap gap-3">
+              {CATEGORY_ORDER.map(cat => (
+                <label key={cat} className="inline-flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={!!catToggles[cat]} onChange={(e)=>setCatToggles({...catToggles, [cat]: e.target.checked})} />
+                  <span>{cat}</span>
+                </label>
+              ))}
+              <div className="ml-auto flex gap-2">
+                <button type="button" onClick={()=>{ const all={}; CATEGORY_ORDER.forEach(c=>{ if(filteredGrouped[c]) all[c]=true; }); setCatToggles(all); }} className="px-3 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs">Select all</button>
+                <button type="button" onClick={()=>{ const none={}; CATEGORY_ORDER.forEach(c=>{ if(filteredGrouped[c]) none[c]=false; }); setCatToggles(none); }} className="px-3 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs">Select none</button>
+              </div>
+            </div>
+          </div>
+        )}
+        
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-8" data-role="tables-root" id="eot-tables-root">
+          {CATEGORY_ORDER.map(cat => filteredGrouped[cat] && ((mode==='all') ? (catToggles[cat]!==false) : true) && (<Section key={cat} title={cat}><DataTable items={filteredGrouped[cat]} /></Section>))}
+        </div>
+        {mode==='all' && (<div className="mt-12">
+          <div className="text-xl font-semibold mb-2">Duration Consistency Check (1–9 years)</div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-8" data-role="tables-root" id="eot-tables-root">
+            <Section title="Software">
+              {buildDurationMismatch(filteredGrouped, ["Software"]).length===0
+                ? (<div className="p-4 text-sm text-slate-400">No duration mismatches detected across items that specify a year.</div>)
+                : (<ul className="p-4 text-sm space-y-3">
+                    {buildDurationMismatch(filteredGrouped, ["Software"]).map((m,i)=>(
+                      <li key={i}><div className="font-medium">{m.base}</div><div className="opacity-80">Found durations: {m.years.join(", ")}y</div><ul className="list-disc ml-5 mt-1">{m.examples.map((ex,j)=>(<li key={j}>{ex}</li>))}</ul></li>
+                    ))}
+                  </ul>)
+              }
+            </Section>
+            <Section title="Shipping / Support">
+              {buildDurationMismatch(filteredGrouped, ["Shipping / Support"]).length===0
+                ? (<div className="p-4 text-sm text-slate-400">No duration mismatches detected across items that specify a year.</div>)
+                : (<ul className="p-4 text-sm space-y-3">
+                    {buildDurationMismatch(filteredGrouped, ["Shipping / Support"]).map((m,i)=>(
+                      <li key={i}><div className="font-medium">{m.base}</div><div className="opacity-80">Found durations: {m.years.join(", ")}y</div><ul className="list-disc ml-5 mt-1">{m.examples.map((ex,j)=>(<li key={j}>{ex}</li>))}</ul></li>
+                    ))}
+                  </ul>)
+              }
+            </Section>
+          </div>
+        </div>)}
+      </>)}
+
+      {mode==='compare' && diffs && (<>
+        {Object.values(diffs).every(arr => !arr || arr.length===0)
+          ? (<div className="mt-4 rounded-xl bg-emerald-900/30 text-emerald-100 p-3 text-sm">No differences detected. Files are identical.</div>)
+          : (<div className="grid grid-cols-1 md:grid-cols-2 gap-8" data-role="tables-root" id="eot-tables-root">
+              {CATEGORY_ORDER.map(cat => (diffs[cat]?.length||0)>0 && (<Section key={cat} title={cat}><DiffTable rows={diffs[cat]} /></Section>))}
+            </div>)
+        }
+      </>)}
+    </div>
+  </div>);
+}
+
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(<EconfigWebTool />);
+    
+// === Injected v5.18.9 enclosure-aware processing ===
+// --- Smart file decoding (handles UTF-8/16 and Windows-1252; rejects XLSX/PDF) ---
+async function readFileSmart(file){
+  const buf = await file.arrayBuffer();
+  const u8 = new Uint8Array(buf);
+  // Reject common binary formats early
+  if (u8[0] === 0x50 && u8[1] === 0x4B) { throw new Error("This looks like an Excel (.xlsx) file. Please export to CSV (UTF-8)."); }
+  if (u8[0] === 0x25 && u8[1] === 0x50 && u8[2] === 0x44 && u8[3] === 0x46) { throw new Error("This looks like a PDF file. Please upload a CSV."); }
+
+  // Check BOMs
+  if (u8.length >= 2 && u8[0] === 0xFF && u8[1] === 0xFE) {
+    return new TextDecoder("utf-16le").decode(u8);
+  }
+  if (u8.length >= 2 && u8[0] === 0xFE && u8[1] === 0xFF) {
+    return new TextDecoder("utf-16be").decode(u8);
+  }
+  if (u8.length >= 3 && u8[0] === 0xEF && u8[1] === 0xBB && u8[2] === 0xBF) {
+    return new TextDecoder("utf-8").decode(u8);
+  }
+  // Try strict UTF-8 first; if it fails, fall back to Windows-1252
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(u8); }
+  catch { return new TextDecoder("windows-1252").decode(u8); }
+}
+
+// --- MES CSV processing (restricted to HARDWARE/SOFTWARE sections) ---
+function processMESCSV(text){
+  const rows = parseCSV(text);
+  if (!rows || !rows.length) return {};
+
+  // Map row index -> current asterisk header text (uppercased)
+  const asteriskHeaderRe = /^\*{5,}\s*(.*?)\s*\*{5,}$/;
+  const sectionOfRow = {};
+  let current = null;
+  for (let i=0;i<rows.length;i++){
+    const joined = rows[i].map(c=>String(c||"").trim()).join(",");
+    const maybe = joined.replace(/^"+|"+$/g,"").trim();
+    const m = maybe.match(asteriskHeaderRe);
+    if (m) current = (m[1]||"").trim().toUpperCase();
+    sectionOfRow[i] = current;
+  }
+
+  // Helper to detect a data header row
+  const isHeader = (r) => {
+    const joined = r.map(c => String(c||"").trim()).join(",").toLowerCase();
+    return (/(^|,)\s*product\s*(,|$)/.test(joined)
+         && /(^|,)\s*description\s*(,|$)/.test(joined)
+         && /(^|,)\s*qty\s*(,|$)/.test(joined));
+  };
+
+  // Step 1: Collect header rows for HARDWARE/SOFTWARE only
+  let headerRows = [];
+  for (let i=0;i<rows.length;i++){
+    const sec = (sectionOfRow[i]||"");
+    if (sec !== "HARDWARE" && sec !== "SOFTWARE") continue;
+    if (isHeader(rows[i])) headerRows.push(i);
+  }
+
+  // Step 2 (fallback): If none found, look for "HARDWARE COMMON MES" only
+  let usingCommonMES = false;
+  if (headerRows.length === 0) {
+    const commonHeader = "HARDWARE COMMON MES";
+    let headerRowsCommon = [];
+    for (let i=0;i<rows.length;i++){
+      const sec = (sectionOfRow[i]||"");
+      if (sec !== commonHeader) continue;
+      if (isHeader(rows[i])) headerRowsCommon.push(i);
+    }
+    if (headerRowsCommon.length > 0) {
+      headerRows = headerRowsCommon;
+      usingCommonMES = true;
+    }
+  }
+
+  if (!headerRows.length) return {};
+
+  // Halving logic: only when NOT using the COMMON MES fallback
+  let halveQty = false;
+  if (!usingCommonMES) {
+    const hwHeaderCount = headerRows.filter(i => (sectionOfRow[i]||"") === "HARDWARE").length;
+    const swHeaderCount = headerRows.filter(i => (sectionOfRow[i]||"") === "SOFTWARE").length;
+    halveQty = (hwHeaderCount > 1 && swHeaderCount > 1);
+  }
+
+  const grouped = {};
+  const isBad = (cells) => {
+    const t = cells.map(c => String(c||"")).join(" ").toLowerCase();
+    if (!t.trim()) return true;
+    if (t.includes("========")) return true;
+    if (/^\*{6,}$/.test(t)) return true;
+    if (/\bprice\b/.test(t)) return true;
+    return false;
+  };
+
+  for (const h of headerRows){
+    const header = rows[h].map(c => String(c||"").trim());
+    const iP = header.findIndex(h => /^product$/i.test(h));
+    const iD = header.findIndex(h => /^description$/i.test(h));
+    const iQ = header.findIndex(h => /^qty$/i.test(h));
+    if (iP < 0 || iD < 0 || iQ < 0) continue;
+
+    for (let r=h+1; r<rows.length; r++){
+      // Stop at asterisk header (new section) or new table header
+      const cells = rows[r] || [];
+      const line = cells.map(c=>String(c||"").trim());
+      const joined = line.join(",").replace(/^"+|"+$/g,"").trim();
+      if (asteriskHeaderRe.test(joined)) break;
+      if (isHeader(rows[r])) break;
+      if (isBad(line)) continue;
+
+      const product = String(line[iP]||"").trim();
+      const desc = String(line[iD]||"").trim();
+      const qtyRaw = line[iQ];
+      if (!product || !desc) continue;
+
+      const qtyParsed = parseFloat(String(qtyRaw).replace(/[^0-9.\-]/g,"")) || 0;
+      if (!qtyParsed) continue;
+
+      const adjQty = halveQty ? (qtyParsed / 2) : qtyParsed;
+      const cat = typeof categorize === "function" ? categorize(desc) : "Other";
+      if (!grouped[cat]) grouped[cat] = [];
+      let idx = grouped[cat].findIndex(x => x.product === product && x.desc === desc);
+      if (idx === -1) grouped[cat].push({ product, qty: adjQty, desc, mult: 1 });
+      else grouped[cat][idx].qty += adjQty;
+    }
+  }
+
+  return grouped;
+}
+
+
+// === PN Helpers v5.18.9 ===
+function getPNContextFromCSV(rawText){
+  try{
+    const rows = (typeof parseCSV === "function")
+      ? parseCSV(String(rawText || ""))
+      : String(rawText || "").split(/\r?\n/).map(l => l.split(","));
+    const headers = [];
+    for (let i = 0; i < rows.length; i++) {
+      const c0 = rows[i] && rows[i][0] ? String(rows[i][0]).trim() : "";
+      if (/^\*{5,}/.test(c0)) headers.push(i);
+    }
+    const sections = [];
+    for (let i = 0; i < headers.length; i++) {
+      const idx = headers[i];
+      const title = (rows[idx][0] || "").toUpperCase();
+      const end = (i + 1 < headers.length) ? headers[i + 1] : rows.length;
+      if (title.includes("SYSTEM SUMMARY")) sections.push({ type: "SYSTEM SUMMARY", idx, end });
+      if (title.includes("HARDWARE"))        sections.push({ type: "HARDWARE",        idx, end });
+      if (title.includes("SOFTWARE"))        sections.push({ type: "SOFTWARE",        idx, end });
+    }
+    let PN_QTY = null;
+    const sys = sections.find(s => s.type === "SYSTEM SUMMARY");
+    if (sys) {
+      const block = rows.slice(sys.idx + 1, sys.end);
+      let currentSystem = "";
+      for (const r of block) {
+        const a = String(r[0] || "").trim();
+        const b = String(r[1] || "").trim().toUpperCase();
+        const d = String(r[3] || "").trim();
+        if (a) currentSystem = a;
+        if (/PROTOCOL\s*NODE/i.test(currentSystem) && /SYSTEM\s*QUANTITY/.test(b)) {
+          const n = Number(d.replace(/,/g, ""));
+          if (!isNaN(n) && n > 0) PN_QTY = n;
+        }
+      }
+    }
+    if (!PN_QTY) return null;
+    let hw = null, sw = null;
+    for (let i = 0; i < sections.length; i++) {
+      const s = sections[i];
+      if (s.type !== "HARDWARE") continue;
+      const body = rows.slice(s.idx + 1, s.end);
+      const hasPN = body.some(r => /protocol\s*node/i.test(String((r || []).join(" ")).toLowerCase()));
+      if (hasPN) { hw = s; sw = sections.slice(i + 1).find(x => x.type === "SOFTWARE"); break; }
+    }
+    if (!hw) return null;
+    return { PN_QTY, HW_START: hw.idx + 1, HW_END: hw.end, SW_START: sw ? sw.idx + 1 : null, SW_END: sw ? sw.end : null };
+  } catch { return null; }
+}
+function applyPNToQty(csvLineIndex, qty, pnCtx){
+  if (!pnCtx) return qty;
+  const inHW = (csvLineIndex >= pnCtx.HW_START && csvLineIndex < pnCtx.HW_END);
+  const inSW = (pnCtx.SW_START != null) && (csvLineIndex >= pnCtx.SW_START && csvLineIndex < pnCtx.SW_END);
+  return (inHW || inSW) ? (Number(qty) || 0) * pnCtx.PN_QTY : qty;
+}
+// === End PN Helpers v5.18.9 ===
+
+function processCSV(text){  const pnCtx = getPNContextFromCSV(String(text || ""));
+// Parse rows
+  const rows = parseCSV(text);
+  if (!rows || !rows.length) return {};
+
+  // Find header row
+  let headerIndex = -1;
+  for (let i = 0; i < rows.length; i++) {
+    const joined = rows[i].join(",").toLowerCase();
+    if (/(^|,)\s*(qty|quantity)\s*(,|$)/.test(joined)) { headerIndex = i; break; }
+  }
+  if (headerIndex === -1) headerIndex = 0;
+  const header = rows[headerIndex].map(h => String(h||"").trim());
+
+  // Column indices (fall back gracefully)
+  const iQ = header.findIndex(h => /^(qty|quantity)$/i.test(h)) >= 0 ? header.findIndex(h => /^(qty|quantity)$/i.test(h)) 
+            : header.findIndex(h => /qty|quantity/i.test(h));
+  const iD = header.findIndex(h => /^description$/i.test(h)) >= 0 ? header.findIndex(h => /^description$/i.test(h)) 
+            : header.findIndex(h => /desc/i.test(h));
+  const iP = header.findIndex(h => /^product$/i.test(h)) >= 0 ? header.findIndex(h => /^product$/i.test(h)) 
+            : header.findIndex(h => /product|name|item/i.test(h));
+
+  const clamp = (n,min,max)=>Math.max(min,Math.min(max,n));
+  const noMultiplyRe = /\bStorage\s*Scale\s*System\b/i;
+  const stopperRe = /\*{6}/;
+  const expansionRe = /\bexpansion\b/i;
+
+  // Enclosure header regex (case-insensitive, flexible spaces/hyphen, singular/plural)
+    const headerRe = /\bSSS\b[\s\S]*?\b([1-9]|1[0-2])\b[\s\S]*?\bStorage\s*Scale\s*System\b[\s\S]*?\bexpansion\b/i;
+
+  let enclosureMultiplier = 1; // default at start of file
+  const grouped = {}; // {category: [{product, qty, desc}]}
+
+  // Pre-scan: identify asterisk-bounded blocks and whether each block contains any "expansion" line
+  const blockOfRow = {};     // maps row index to block id
+  const blockHasExpansion = {}; // maps block id -> boolean
+  let currentBlock = 0;
+  for (let r = headerIndex + 1; r < rows.length; r++) {
+    const row = rows[r] || [];
+    const isStopper = row.some(cell => stopperRe.test(String(cell||"")));
+    if (isStopper) { currentBlock++; continue; if (isSSSHeader(desc)) continue; }
+    blockOfRow[r] = currentBlock;
+    const dtext = String((iD >= 0 ? row[iD] : "") || "");
+    if (expansionRe.test(dtext)) blockHasExpansion[currentBlock] = true;
+  }
+
+
+  // Walk subsequent rows
+  for (let r = headerIndex + 1; r < rows.length; r++) {
+    const row = rows[r];
+    if (!row || !row.length) continue;
+
+    const desc = String((iD >= 0 ? row[iD] : row.find(x=>typeof x==='string') || "" )).trim();
+    const qtyRaw = (iQ >= 0 ? row[iQ] : "1");
+    const product = String((iP >= 0 ? row[iP] : "" )).trim();
+
+    // header detection: update multiplier and skip adding a row
+    const m = desc.match(headerRe);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      enclosureMultiplier = clamp(isFinite(n) ? n : 1, 1, 15);
+      continue; // do NOT emit a line for the header
+    }
+
+    // Parse qty
+    let qty = parseFloat(String(qtyRaw).replace(/[^0-9.\-]/g,''));
+    if (!isFinite(qty)) qty = 0;
+    qty = Math.max(0, qty);
+
+    const _baseQty = qty; qty = applyPNToQty(r, qty, pnCtx);
+// Skip excluded/invalid
+    if (!desc || qty <= 0) continue;
+    if (typeof shouldExclude === "function" && shouldExclude(desc, product)) continue;
+
+    // Apply multiplier
+    const _blk = (blockOfRow[r] !== undefined && blockOfRow[r] !== null ? blockOfRow[r] : 0); const _hasExp = !!blockHasExpansion[_blk];
+    const _mult = (noMultiplyRe.test(desc) ? 1 : (_hasExp ? enclosureMultiplier : 1));
+    const effectiveQty = qty * _mult;
+
+    // Categorize (re-use existing app logic)
+    const cat = typeof categorize === "function" ? categorize(desc) : "Other";
+    if (!grouped[cat]) grouped[cat] = [];
+
+    // merge by product+desc if possible, else just product
+    let idx = grouped[cat].findIndex(x => x.product === product && x.desc === desc);
+    if (idx === -1) grouped[cat].push({ product, qty: effectiveQty, desc, mult: (typeof _mult!=="undefined"?_mult:1) });
+    else grouped[cat][idx].qty += effectiveQty;
+  }
+
+  return grouped;
+}
+// === End injected v5.18.9 ===
+
+    </script>
+  
+<script>
+
+async function exportTablesToPDFVector(mode){
+  const { jsPDF } = window.jspdf || {};
+  if (!jsPDF) {
+    alert("jsPDF failed to load.");
+    return;
+  }
+  // Locate where your tables live
+  const root = document.querySelector('[data-role="tables-root"]')
+           || document.getElementById('eot-tables-root')
+           || document.querySelector('.grid.grid-cols-1.md\:grid-cols-2.gap-8')
+           || document.querySelector('.grid.grid-cols-1.md\:grid-cols-2.gap-4')
+           || document.body;
+  // Collect visible tables
+  const tables = Array.from(root.querySelectorAll('table')).filter(t => t && t.offsetParent !== null);
+  if (!tables.length) { alert("No visible tables found to export."); return; }
+
+  const doc = new jsPDF({orientation:'p', unit:'pt', format:'a4', compress:true});
+  
+  // Helper: try multiple strategies to find the human section/category title for a table
+  function findSectionTitle(tbl){
+    // 1) direct attributes
+    const direct = [tbl.getAttribute('aria-label'),
+                    tbl.getAttribute('data-title'),
+                    tbl.getAttribute('data-section'),
+                    (tbl.dataset && (tbl.dataset.title || tbl.dataset.section))].filter(Boolean);
+    if (direct.length) return String(direct[0]).trim();
+
+    // 2) <caption>
+    const cap = tbl.querySelector && tbl.querySelector('caption');
+    if (cap && cap.textContent) return cap.textContent.trim();
+
+    // 3) walk up ancestors; for each ancestor, look for a heading that appears BEFORE the table
+    const headingSel = 'h1,h2,h3,[role="heading"],.section-title,.category-title,.text-2xl,.text-xl,.text-lg,.font-semibold';
+    let node = tbl;
+    for (let depth=0; node && depth<7; depth++, node=node.parentElement){
+      // a) previous siblings of the table/ancestor
+      let probe = tbl;
+      while (probe && probe !== node){
+        let prev = probe.previousElementSibling;
+        while (prev){
+          const h = prev.matches(headingSel) ? prev : prev.querySelector && prev.querySelector(headingSel);
+          if (h && h.textContent) return h.textContent.trim();
+          prev = prev.previousElementSibling;
+        }
+        probe = probe.parentElement;
+      }
+      // b) headings within this ancestor that are earlier in the DOM than the table
+      const cands = node.querySelectorAll ? node.querySelectorAll(headingSel) : [];
+      for (const el of cands){
+        const rel = el.compareDocumentPosition(tbl);
+        const isBefore = (rel & Node.DOCUMENT_POSITION_FOLLOWING) && !(rel & Node.DOCUMENT_POSITION_CONTAINED_BY);
+        if (isBefore && el.textContent) return el.textContent.trim();
+      }
+    }
+    return '';
+  }
+const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const margin = { left: 40, right: 40, top: 54, bottom: 54 };
+  let cursorY = margin.top;
+
+  const stamp = new Date().toISOString().slice(0,10);
+  const drawHeader = (pageNum) => {
+    doc.setFont('helvetica','normal');
+    doc.setFontSize(10);
+    doc.text(`EOT export (${mode || 'all'}) — ${stamp}`, margin.left, 32);
+  };
+  drawHeader(1);
+
+  const ensureRoom = (h) => {
+    if (cursorY + h > pageH - margin.bottom) {
+      doc.addPage();
+      drawHeader(doc.getNumberOfPages());
+      cursorY = margin.top;
+    }
+  };
+
+  // Iterate each table and render it via autoTable
+  tables.forEach((table, idx) => {
+    // Section title (if any)
+    let title = findSectionTitle(table) || `Section ${idx+1}`;
+    if (title) {
+      ensureRoom(20);
+      doc.setFont('helvetica','bold');
+      doc.setFontSize(14);
+      doc.setTextColor(0,0,0); // titles in black for PDF legibility
+      doc.text(title, margin.left, cursorY);
+      cursorY += 14;
+    }
+
+    // Extract headers
+    const headRow = table.querySelector('thead tr');
+    const headCells = headRow ? Array.from(headRow.children).map(th => (th.textContent||'').trim()) : [];
+    // Extract body rows
+    const bodyRows = Array.from(table.querySelectorAll('tbody tr')).map(tr => {
+      return Array.from(tr.children).map(td => (td.textContent||'').trim());
+    }).filter(r => r.length);
+
+    if (!headCells.length || !bodyRows.length) return;
+// Column sizing / alignment hints
+    const columnStyles = {};
+    headCells.forEach((h, i) => {
+      const key = (h||'').toLowerCase();
+      if (/^qty\b|quantity|difference|file\s*1|file\s*2|count|total|sum$/.test(key)) {
+        columnStyles[i] = { halign:'right', cellWidth: 64 };
+      } else if (/^product|part|item/.test(key)) {
+        columnStyles[i] = { cellWidth: 120 };
+      } else if (/^description|notes?/.test(key)) {
+        columnStyles[i] = { cellWidth: 'auto' };
+      }
+    });
+
+    // Render with autoTable
+    table.__startPageForAutoTable = doc.getNumberOfPages();
+    doc.autoTable({
+      head: [headCells],
+      body: bodyRows,
+      startY: cursorY + 2,
+      margin: { left: margin.left, right: margin.right },
+      pageBreak: 'auto',          // keep whole table on one page when it fits
+      rowPageBreak: 'avoid',       // don't split a single row
+      styles: {
+        font: 'helvetica',
+        fontSize: 11,              // larger body text
+        cellPadding: 4,
+        overflow: 'linebreak',
+        valign: 'top'
+      },
+      headStyles: {
+        fontStyle: 'bold',
+        fontSize: 12,// larger header text
+      },
+      columnStyles,
+      didDrawPage: (data) => {
+        const startPage = table.__startPageForAutoTable;
+        if (typeof startPage === 'number' && data.pageNumber > startPage) {
+          if (typeof drawHeader === 'function') drawHeader();
+          doc.setFont('helvetica','bold');
+          doc.setFontSize(14);
+          doc.setTextColor(90,90,90);
+doc.text(title, margin.left, 46);
+        }
+      },
+      didDrawPage: (data) => {
+        if (data.pageNumber > 1) {
+          drawHeader(data.pageNumber);
+        }
+      }
+    });
+
+    cursorY = (doc.lastAutoTable && doc.lastAutoTable.finalY ? doc.lastAutoTable.finalY : cursorY) + 18;
+    ensureRoom(36);
+  });
+
+  doc.save(`EOT-${mode||'all'}-${stamp}.pdf`);
+}
+</script>
+
+
+
+
+<script>
+function exportVisibleTablesToCSV(mode){
+  // Locate the grid root (works across All / Short / Compare)
+  let root = document.querySelector('[data-role="tables-root"]')
+         || document.getElementById('eot-tables-root')
+         || document.querySelector('.grid.grid-cols-1.md\:grid-cols-2.gap-8')
+         || document.querySelector('.grid.grid-cols-1.md\:grid-cols-2.gap-4');
+  if(!root){ alert("Could not locate tables to export."); return; }
+
+  const rows = [["Category","Product","Quantity","Description"]];
+
+  // Get every visible table within the root
+  const tables = Array.from(root.querySelectorAll('table')).filter(t => t && t.offsetParent !== null);
+  tables.forEach(table => {
+    // Determine header indices
+    const headerCells = Array.from(table.querySelectorAll('thead th'));
+    const headers = headerCells.map(th => (th.textContent||"").trim().toLowerCase());
+    const iProd = headers.findIndex(h => /^(product|part)/i.test(h));
+    const iQty  = headers.findIndex(h => /^(qty|quantity)/i.test(h));
+    const iDesc = headers.findIndex(h => /^description$/i.test(h));
+
+    // Fallback if headers missing
+    const prodIdx = iProd >= 0 ? iProd : 0;
+    const qtyIdx  = iQty  >= 0 ? iQty  : 1;
+    const descIdx = iDesc >= 0 ? iDesc : 2;
+
+    // Find the category title: nearest rounded card's heading
+    let cat = "";
+    const card = table.closest('div.rounded-xl') || table.closest('section') || table.parentElement;
+    if (card) {
+      const titleEl = card.querySelector('.text-xl, .text-lg, h2, .section-title, .font-bold');
+      if (titleEl) cat = (titleEl.textContent||"").trim();
+    }
+
+    // Extract body rows
+    const body = table.tBodies && table.tBodies.length ? table.tBodies[0] : table;
+    const bodyRows = Array.from(body.querySelectorAll('tr'));
+    bodyRows.forEach(tr => {
+      const tds = Array.from(tr.querySelectorAll('td'));
+      if (tds.length === 0) return; // skip header rows
+      const prod = (tds[prodIdx] ? tds[prodIdx].textContent : "").trim();
+      const qty  = (tds[qtyIdx]  ? tds[qtyIdx].textContent  : "").trim();
+      const desc = (tds[descIdx] ? tds[descIdx].textContent : "").trim();
+      if (prod || desc) rows.push([cat, prod, qty, desc]);
+    });
+  });
+
+  if (rows.length <= 1) { alert("No rows to export."); return; }
+
+  // Build CSV and download
+  const csv = rows.map(r => r.map(s => `"${String(s).replace(/"/g,'""')}"`).join(",")).join("\n");
+  const blob = new Blob([csv], {type:"text/csv;charset=utf-8;"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  const stamp = new Date().toISOString().slice(0,10);
+  const name = `EOT-${mode||'all'}-${stamp}.csv`;
+  a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url), 0);
+}
+</script>
+
+
+</body>
+</html>
